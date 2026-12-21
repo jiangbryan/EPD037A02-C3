@@ -1,6 +1,8 @@
 /*
  * JD7601 3.7" E6 480x720
- * Port of vendor command sequence to ESP-IDF SPI driver.
+ * Adapted from OSPTEK's EPD037A02 sample code (CC BY 4.0):
+ * https://gitee.com/osptek/display-epd-3.7inch-480x720
+ * ESP32-C3 port with staged BUSY diagnostics and bounded waits.
  */
 #include "screen_driver.h"
 #include <stdbool.h>
@@ -27,20 +29,65 @@ typedef struct {
     spi_device_handle_t spi;
     SemaphoreHandle_t lock;
     bool inited;
+    bool refresh_observed;
 } screen_ctx_t;
 static screen_ctx_t s_ctx;
 static void delay_ms(uint32_t ms) { vTaskDelay(pdMS_TO_TICKS(ms)); }
 
-static esp_err_t wait_busy(void) {
+/* Manufacturer uses BUSY=0 while busy, BUSY=1 when ready. */
+static esp_err_t wait_busy(const char *stage) {
     const TickType_t start = xTaskGetTickCount();
+    TickType_t last_log = start;
+    ESP_LOGI(TAG, "%s: BUSY at entry=%d (ready=1)", stage, gpio_get_level(eink_busy));
     while (gpio_get_level(eink_busy) == 0) {
-        if ((TickType_t)(xTaskGetTickCount() - start) >= pdMS_TO_TICKS(EINK_BUSY_TIMEOUT_MS)) {
-            ESP_LOGE(TAG, "BUSY timeout");
+        TickType_t now = xTaskGetTickCount();
+        if ((TickType_t)(now - start) >= pdMS_TO_TICKS(EINK_BUSY_TIMEOUT_MS)) {
+            ESP_LOGE(TAG, "%s: BUSY timeout after %d ms", stage, EINK_BUSY_TIMEOUT_MS);
             return ESP_ERR_TIMEOUT;
+        }
+        if ((TickType_t)(now - last_log) >= pdMS_TO_TICKS(2000)) {
+            ESP_LOGI(TAG, "%s: BUSY=0, elapsed=%lu ticks", stage,
+                     (unsigned long)(now - start));
+            last_log = now;
         }
         vTaskDelay(1);
     }
+    ESP_LOGI(TAG, "%s: BUSY=1; elapsed=%lu ticks", stage,
+             (unsigned long)(xTaskGetTickCount() - start));
     return ESP_OK;
+}
+
+/* A weak pull test after a RESET timeout helps distinguish a floating wire
+ * from a pin that remains driven low. It is not a continuity test. */
+static void diagnose_busy_input(void) {
+    gpio_set_pull_mode(eink_busy, GPIO_PULLUP_ONLY);
+    delay_ms(20);
+    int up = gpio_get_level(eink_busy);
+    gpio_set_pull_mode(eink_busy, GPIO_PULLDOWN_ONLY);
+    delay_ms(20);
+    int down = gpio_get_level(eink_busy);
+    ESP_LOGW(TAG, "BUSY probe: pull-up=%d pull-down=%d", up, down);
+    if (up == 1 && down == 0)
+        ESP_LOGW(TAG, "BUSY appears high impedance: check BUSY wire and panel power");
+    else if (up == 0 && down == 0)
+        ESP_LOGW(TAG, "BUSY held LOW: check panel supply, RESET wire, BUSY routing");
+    else
+        ESP_LOGW(TAG, "BUSY level changed or held HIGH; inspect wiring before retry");
+}
+
+/* Observe a low pulse before waiting for refresh completion. If no pulse
+ * occurs within 2 s, the SPI command was not confirmed by the panel. */
+static bool observe_refresh_busy(void) {
+    TickType_t start = xTaskGetTickCount();
+    do {
+        if (gpio_get_level(eink_busy) == 0) {
+            ESP_LOGI(TAG, "DRF: observed BUSY=0 after refresh command");
+            return true;
+        }
+        vTaskDelay(1);
+    } while ((TickType_t)(xTaskGetTickCount() - start) < pdMS_TO_TICKS(2000));
+    ESP_LOGW(TAG, "DRF: no BUSY=0 observed; actual refresh is unconfirmed");
+    return false;
 }
 
 static void lcd_spi_pre_transfer_callback(spi_transaction_t *t) {
@@ -91,20 +138,30 @@ static esp_err_t write_solid(uint8_t pixel_byte, size_t count) {
 }
 
 static esp_err_t hw_reset(void) {
+    ESP_LOGI(TAG, "RESET begin: BUSY=%d", gpio_get_level(eink_busy));
     gpio_set_level(eink_rst, 0);
     delay_ms(20);
+    ESP_LOGI(TAG, "RESET low #1: BUSY=%d", gpio_get_level(eink_busy));
     gpio_set_level(eink_rst, 1);
     delay_ms(10);
+    ESP_LOGI(TAG, "RESET high #1: BUSY=%d", gpio_get_level(eink_busy));
     gpio_set_level(eink_rst, 0);
     delay_ms(20);
+    ESP_LOGI(TAG, "RESET low #2: BUSY=%d", gpio_get_level(eink_busy));
     gpio_set_level(eink_rst, 1);
     delay_ms(10);
-    ESP_RETURN_ON_ERROR(wait_busy(), TAG, "reset busy");
+    ESP_LOGI(TAG, "RESET high #2: BUSY=%d", gpio_get_level(eink_busy));
+    esp_err_t err = wait_busy("RESET");
+    if (err != ESP_OK) {
+        diagnose_busy_input();
+        return err;
+    }
     delay_ms(10);
     return ESP_OK;
 }
 
 static esp_err_t init_jd7601(void) {
+    ESP_LOGI(TAG, "INIT: sending vendor command E9 01");
     ESP_RETURN_ON_ERROR(write_cmd(0xE9), TAG, "cmd E9");
     ESP_RETURN_ON_ERROR(write_data_byte(0x01), TAG, "data E9");
     return ESP_OK;
@@ -114,21 +171,25 @@ static esp_err_t panel_refresh(void) {
     ESP_LOGI(TAG, "Power on");
     ESP_RETURN_ON_ERROR(write_cmd(0x04), TAG, "PON");
     delay_ms(10);
-    ESP_RETURN_ON_ERROR(wait_busy(), TAG, "PON busy");
+    ESP_RETURN_ON_ERROR(wait_busy("PON"), TAG, "PON busy");
     delay_ms(10);
 
     ESP_LOGI(TAG, "Refresh started");
     ESP_RETURN_ON_ERROR(write_cmd(0x12), TAG, "DRF");
     ESP_RETURN_ON_ERROR(write_data_byte(0x00), TAG, "DRF data");
-    delay_ms(10);
-    ESP_RETURN_ON_ERROR(wait_busy(), TAG, "DRF busy");
+    bool refresh_seen = observe_refresh_busy();
+    s_ctx.refresh_observed = refresh_seen;
+    ESP_RETURN_ON_ERROR(wait_busy("DRF"), TAG, "DRF busy");
 
     ESP_LOGI(TAG, "Refresh complete; power off panel");
     ESP_RETURN_ON_ERROR(write_cmd(0x02), TAG, "POF");
     ESP_RETURN_ON_ERROR(write_data_byte(0x00), TAG, "POF data");
     delay_ms(10);
-    ESP_RETURN_ON_ERROR(wait_busy(), TAG, "POF busy");
+    ESP_RETURN_ON_ERROR(wait_busy("POF"), TAG, "POF busy");
     delay_ms(20);
+    if (!refresh_seen) {
+        ESP_LOGW(TAG, "Power off completed; actual refresh NOT confirmed by BUSY");
+    }
     return ESP_OK;
 }
 static uint8_t color_byte(screen_color_t color) { return (uint8_t)((color << 4) | color); }
@@ -165,6 +226,7 @@ esp_err_t screen_driver_init(void) {
         .quadhd_io_num = -1,
         .max_transfer_sz = EINK_CHUNK_BYTES,
     };
+    ESP_LOGI(TAG, "SPI setup: mode 0, 2 MHz, DMA blocks %d bytes", EINK_CHUNK_BYTES);
     ESP_RETURN_ON_ERROR(spi_bus_initialize(EINK_SPI_HOST, &buscfg, SPI_DMA_CH_AUTO),
                         TAG, "spi bus");
     spi_device_interface_config_t devcfg = {
@@ -182,7 +244,7 @@ esp_err_t screen_driver_init(void) {
              (int)eink_sda, (int)eink_clk, (int)eink_cs,
              (int)eink_dc, (int)eink_rst, (int)eink_busy);
     ESP_RETURN_ON_ERROR(hw_reset(), TAG, "reset");
-    ESP_RETURN_ON_ERROR(wait_busy(), TAG, "busy");
+    ESP_RETURN_ON_ERROR(wait_busy("PRE-INIT"), TAG, "busy");
     ESP_RETURN_ON_ERROR(init_jd7601(), TAG, "init");
 
     s_ctx.inited = true;
@@ -194,7 +256,7 @@ esp_err_t screen_driver_fill(screen_color_t color) {
     if (!s_ctx.inited) return ESP_ERR_INVALID_STATE;
     xSemaphoreTake(s_ctx.lock, portMAX_DELAY);
     esp_err_t err = write_cmd(0x10);
-    if (err == ESP_OK) err = wait_busy();
+    if (err == ESP_OK) err = wait_busy("DATA");
     if (err == ESP_OK) err = write_solid(color_byte(color), SCREEN_FRAME_BYTES);
     if (err == ESP_OK) err = panel_refresh();
     xSemaphoreGive(s_ctx.lock);
@@ -213,8 +275,11 @@ esp_err_t screen_driver_show_bars(void) {
     if (!s_ctx.inited) return ESP_ERR_INVALID_STATE;
     xSemaphoreTake(s_ctx.lock, portMAX_DELAY);
     esp_err_t err = write_cmd(0x10);
-    if (err == ESP_OK) err = wait_busy();
+    if (err == ESP_OK) err = wait_busy("DATA");
     for (size_t i = 0; err == ESP_OK && i < bar_count; i++) {
+        ESP_LOGI(TAG, "DATA: bar %u/%u code=0x%x bytes=%u",
+                 (unsigned)(i + 1), (unsigned)bar_count,
+                 (unsigned)bars[i], (unsigned)bytes_per_bar);
         err = write_solid(color_byte(bars[i]), bytes_per_bar);
     }
     if (err == ESP_OK) err = panel_refresh();
@@ -232,3 +297,5 @@ esp_err_t screen_driver_deep_sleep(void) {
     if (err == ESP_OK) ESP_LOGI(TAG, "deep sleep");
     return err;
 }
+
+bool screen_driver_refresh_observed(void) { return s_ctx.refresh_observed; }

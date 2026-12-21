@@ -4,6 +4,7 @@
 #include "esp_err.h"
 #include <stddef.h>
 #include <stdint.h>
+#include <stdbool.h>
 
 #define SCREEN_WIDTH       480
 #define SCREEN_HEIGHT      720
@@ -22,5 +23,6 @@ esp_err_t screen_driver_init(void);
 esp_err_t screen_driver_fill(screen_color_t color);
 esp_err_t screen_driver_show_bars(void);
 esp_err_t screen_driver_deep_sleep(void);
+bool screen_driver_refresh_observed(void);
 
 #endif

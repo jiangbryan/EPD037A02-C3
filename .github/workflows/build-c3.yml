@@ -7,6 +7,9 @@ on:
       - 'CMakeLists.txt'
       - 'sdkconfig.defaults'
       - '.github/workflows/build-c3.yml'
+concurrency:
+  group: epd037a02-c3-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -22,10 +25,10 @@ jobs:
           idf.py set-target esp32c3
           idf.py build
           mkdir -p dist
-          idf.py merge-bin -f raw -o "$PWD/dist/EPD037A02_C3_v0.1.factory.bin"
-          test -s dist/EPD037A02_C3_v0.1.factory.bin
+          idf.py merge-bin -f raw -o "$PWD/dist/EPD037A02_C3_v0.3-fulltest.factory.bin"
+          test -s dist/EPD037A02_C3_v0.3-fulltest.factory.bin
       - uses: actions/upload-artifact@v4
         with:
-          name: EPD037A02_C3_v0.1
-          path: dist/EPD037A02_C3_v0.1.factory.bin
+          name: EPD037A02_C3_v0.3-fulltest
+          path: dist/EPD037A02_C3_v0.3-fulltest.factory.bin
           if-no-files-found: error

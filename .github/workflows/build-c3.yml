@@ -1,0 +1,31 @@
+name: Build ESP32-C3 EPD037A02
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'main/**'
+      - 'CMakeLists.txt'
+      - 'sdkconfig.defaults'
+      - '.github/workflows/build-c3.yml'
+permissions:
+  contents: read
+jobs:
+  firmware:
+    runs-on: ubuntu-latest
+    container: espressif/idf:v5.4.3
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build ESP32-C3 and merge factory image
+        shell: bash
+        run: |
+          . /opt/esp/idf/export.sh
+          idf.py set-target esp32c3
+          idf.py build
+          mkdir -p dist
+          idf.py merge-bin -f raw -o "$PWD/dist/EPD037A02_C3_v0.1.factory.bin"
+          test -s dist/EPD037A02_C3_v0.1.factory.bin
+      - uses: actions/upload-artifact@v4
+        with:
+          name: EPD037A02_C3_v0.1
+          path: dist/EPD037A02_C3_v0.1.factory.bin
+          if-no-files-found: error

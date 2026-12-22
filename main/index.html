@@ -21,7 +21,7 @@ button:disabled{opacity:.48;cursor:not-allowed}small{color:#67675d;display:block
 </style>
 </head>
 <body><main>
-<header><h1>鱼鹰六色相册</h1><p>720 × 480 · Wi-Fi 本地传图 · v0.5</p></header>
+<header><h1>鱼鹰六色相册</h1><p>720 × 480 · Wi-Fi 本地传图 · v0.6</p></header>
 <section class="card">
 <label for="file">选择照片</label>
 <input type="file" id="file" accept="image/*">
@@ -29,11 +29,12 @@ button:disabled{opacity:.48;cursor:not-allowed}small{color:#67675d;display:block
 <div class="controls">
 <label>画面布局<select id="fit"><option value="cover">填满屏幕（裁切）</option><option value="contain">完整照片（留白）</option></select></label>
 <label>旋转方向<select id="rotation"><option value="0">0°（横向）</option><option value="90">90°</option><option value="180">180°</option><option value="270">270°</option></select></label>
-<label>颜色处理<select id="dither"><option value="1">六色抖动（照片）</option><option value="0">纯色块（文字／插画）</option></select></label>
+<label>颜色处理<select id="dither"><option value="natural">自然照片（蓝噪声）</option><option value="1">经典抖动（v0.5）</option><option value="0">纯色块（文字／插画）</option></select></label>
+<label>暗部提亮（自然模式）<select id="lift"><option value="0">不提亮</option><option value="0.32" selected>适度提亮</option><option value="0.60">加强提亮</option></select></label>
 </div>
 <canvas id="preview" width="720" height="480" aria-label="六色照片预览"></canvas>
 <div class="swatches" aria-label="六色色板"><i style="background:#1e1b19"></i><i style="background:#eeeadb"></i><i style="background:#f5d32d"></i><i style="background:#bb312d"></i><i style="background:#234c8e"></i><i style="background:#2a7943"></i></div>
-<small>预览是近似色；实物受环境光与面板色彩影响。竖放相框可选 90° 或 270°。</small>
+<small>自然模式减少方向性条纹；可切换经典模式比较。预览是近似色，实物受面板与环境光影响。竖放相框可选 90° 或 270°。</small>
 </section>
 <section class="card">
 <button type="button" id="send" disabled>上传并刷新屏幕</button>
@@ -90,6 +91,88 @@ function quantize(data,w,h,useDither){
   }
   return raw;
 }
+
+/* Photo mode: find a perceptually matched mixture of up to three physical
+   pigments in linear-light RGB; distribute pixels with a toroidal blue-noise
+   threshold tile rather than propagating errors along scan lines. */
+const blueNoise=Uint8Array.from("e3b0ee90bc25cf0a69513ec56ead3fc9528ac40e41fbbf35e1cab58df00fc7fd6ae995bc1c3fe7193350bd23962cc757fb203a8905773214507e64e63fdebca17037d21363e44b7db71da1fc088ee076f816a64fce840990654002d6a72d9641b60a5e2dfa855599e06b0bdc48ea097b9fce70eab759e0a8f1d328a6087b4e29cb5a7ba03389ac30cce974345abd289e3862e46e28a8dc4bf39d7a2263e2557f27df8dcca76705b927cb8aaf7561ba3615b544119e25c2681b9c55f96bcef1189807f64fc404f75b118f26d683f05104d9bf1d94eb597422bc32ea4a88b806d2a550731135dd8bf4457df02f12d789f465e59261f87e46933982b9219034ad84bad926aee16f41d5a762c3489c176bb086437eb3023ad1ad126ac8ac15f16f34f71db8f04bc42bab63144fa6c64024a849791ac82bd908edca13df47c20b59432e7e673e8c229b7839f201b4df39ca96fb29d660f69e8850fb94582ad54299c961913b809f5f790ad6c08f68fb5b96df02d4b140a455af704ea77762ee9dd2fe10a9ed0dd15abde7198a725c207fea0d55721749c42d1ad8790ae780a15e1f790dc1e100d81bfe983dec1e339e0a7cc1563481e7678b20d52cfd0437871e65764d91c452a4ff084daccc2cfcad43662fc0ae95e0806cbc43a538bb4a01feaee846a6536fb23950ba856db0deca46ea206dfd9b2e05f6bd975f81bcd9aee23bc8ea1f37821c70922f64de9a11c88ca3d787ef1037a807e461f02367ddc38a34d3852ff92488cc68ea300d4978168c62a3b80fcd74d64d390ce43f92245b0f97b25dcf6af1b643e3c584513d765ae106511e4261d0fa569815c9879c137327526812c65e9ce60aa51d96d1f359acf72ed63a894817b58671c8a315cf4a78f4822e75a71396d52ba717f605b1ed1837b4f273c59b78228a30b2714ef53fa9e697b4f2911abb327d4cdd5dbe802241c2047952eead5df49c1bed5169f8a7c143d606fc47e154015f754aba69d5a085c46a962bdd00b74ec7ee3edc04b8d45c1cc8074675db426cf0b0387701a891d8689ae521c9942540d9642bb77c3001621f9cb71a8f34c680face9c398d1f2e4bf81c57ad8446eb6e0ba15f922a7c3590fa6c36e258ac03cf9212c6fb2e48ee1032b7875c096ac28003be8e41d698e489ee3859dabd7722ae91260eeec361e371aa42d214fd32a528e47e16fece66a4144c7fae992687ff4a2a628756d66cbd7b57fd3dd5aaf839e1a656fb0dad1c4db36ad1814507f163e53e5ada794e149acf038ee77762be5493cd43c052af0aedd8ba29ebcd11c166a0bee0a323b3189cdf21a60e702d86124c7221cb68df7736ca0923aa946fa64d19c471b231a9fe8338bb6631c50888da1165a820702f99435d880152785f32e7197b063ce98e415fc74b8cc0e853bba0d0eb8846289057f9997f57f729de13d08ba005ea900bc7245aef1a9c49aa23ed7b35f68ce6d57db631c8f7933fd49a8247f65cc56e0ef88103f273419a23f25e3115b59defbe0bab2ae5b93d65b28338fc2d58ca436576e044a5d27ef6cd3d9a4ed404b73f0d62f31972a416e5b107dcb42f91a84bd9b92aaa36d113db7900946dc376066232d06d4a1675cbf32155ba69d77f26f2a21ab28f6c0654277161bb1ea06a5582c42c96db4760be357151256bcd0bf226799954e669975bb13bc9e148fd3bdaaf8441e98dd7a300899dea0745a718b88a54d839f62ee8bf95e20bfc88c6f024a4ec51b08909d37f1ffe8babed3c8364d33e11c98a0abf25fa51882aa91a985321f7a224b661364fbf3171c897f45fdd3b02c05f0f7da93e20b080335c174693d7116c20f938a9eb49a0cc10599bc11894b468fb314ee1836ea00ebb5981e66bcb0f74570afe7cde0e5fdb1e7b340c71aaff839bc74cdc8c5ccf42d6ade778b5357ccc41bc775790016b2e7ad72045e253eb22a275d4a51a34e5cf6af205b22b8d4bc1e093c52ca9f58441b352e3bd94492a6819ee286516f9056c98102f6400f655a187df142fc2d8ace948b2fb72a4087f4ac20f4060f2b348179344c43ad8a6ed318040196d4c23cc95fc168ad021e7b9db4fb091cc78bba74cf083bfda8bc31dd90768adf1633c135e95078928bc5fdc2df39785be02915d7cd6219b667b155e03a0b3efd19cb736036fa8643d775609a0793d03e4472c8fdf223b9f5240a9653cfe4b8a1d9a7bf9b936cc66ec38cb86b06a1cd83672c7ed32affe4ee126f9bd72de517c085c73d656c328ef0dacf58a33c2fa619fc06e1857c67dfc19e3277b97b227c4e042cf1f85e41aa35612944004e659abfe4f20a20854860fab8f489a37c41f3191ea16a1e77d44d896c05e1ad16c23881435f7d3af71055db884c7ea0dd2745304ac6d49a55174dcb87cf5d3519d277b0e8ed466e3bc70cf3cc26b1ae88866ffb13a8b4a21b48e5b1e7a41e1924dddb2e959860a942eeca53c116c4e345eefa281f514c0ed2497024730a61776bdcd42e8b930823e971de76009d7ac5307d19d4fdac6f66b0bed2ec7fb00b429a9083bca74aa4be242ca89d99af8abc092153fd32d5a7b35d160ffc26ae2602bf78663229f53f013c6502c8bf17d29f6b93d1b6c095d2b98d03da76e9a6384eb5e7e9b512af31fbc6a14501e612c0182e62868b98ce29f09b388289b1f85b33e950bb0d57700cfa876f79fb43449a164927ae2c081af42ba7553de1946d233c01dfdd61790c6609e80fbb175e6cd496ecba4ff4d0ec63df47042d94eefcb05d94ee35835fa669045246305d26fc30cdc2558a330f00edb24fa0682b7ec0ea24e733fb367e50c3cdb0230c538a286b030550a76b126699651cd10ad7d1257a26fbd1681981cbc2aecb6dc82531dec844fcbf4004695538d67a3cb94265679f58dc606882fa877b98d54e9925a09f317e39cd73988f1dc30b58b33e366ba378cfc27a6eeca4dde7f5c0f9335fe8faa2db61669aee572bbeb13492e61e4a7cc2c14e363cff3455bf921ab6c1cdd7044bd648d1fc25fa01b7b00fa5b9629f5d2195e44763a6906ab36a3cd4abf13603ee5789c3981ce182bd17eadd7763c006845ae9850259d11cb367fd040ba9b2ad37d32f948e60842b855d46ec014a876479be6bfda12b990ea731ef46bace09bc7065af9c21e5c9f6f5033f30bb9fc99debe7d34eb7abb6d8fe4084fec0c80f7a65601b26ea477ce85eb992140ec530bb36b00829859f82556d5438801337e226cd645278bdb43fc0bb5985b8d1f4d851656f81db200da4d19a2b6739733c24c23c886d51c5426fe33154cb086d38fc4ef2cce3e1daf3486bd0f9bb7db5df24ba787eab16704b790e8ca19e270d1ac30c87040ce895a3af7c35f28ff57d4641273e99a3aefbb8ba966c273e52c5e1d3a7a55a3f366dd72cf3f6cfa4d2098ce09be32109b4df3753b227f44a75329e964f1980ea1e674a923833ddb8a17aae291b843105d7d0ce24504db9d10be6ffe9edb0f8bb5490b9d1eeca82d81bf71398efb647ad322c3a058ac67f604c27d9e073d83c34e2f17d299e87103bc482b7c38fb67dcacc5366ec9935737f2479509b24463e9247afcc6528a055be30defae5415c93fe7873611db2ad39438de1d49d5b524e063fdbb670e4caccd699ff4ca069d1d8b28f850a22af61f7eac83de32c6851dcd3cbf8e2e6bdfb6d19348662ede86a41c5bb46cef89b70e5874ad8ffc7057a37804914481f4328c24ec115d7452b2d04d719318d786b46bd406c9226652eda695705602af441b763716c49f1fba6947f39007cc4560fd4ac0ed12632fbe13ee3ad8af1eca5db4de573f95c127e98231f102b7e8580944e55a3c72a1f57c0534e318d3e999c9f3a262fc83da77f600d0b029e37b18982d82a226d847ce97824eb96b319de10697177cd2ab8447d50d62bf9e3f6a7ec1a31b93b9e14d1acfb96a4baa8337610f874a25b13c125841953178569e3caed003e83a6e8cb101f325c80c8af8527346c568f13005fd2092ae3bde851cd025ee3077fd0f2e8eae3a87ff26c512f5792fe7c0dc9668c8a2e2b663d919c1f55a728c51c40ff9547639649cdd5b19b82cf523a54dbe7459c966ec731159fda1488ed250ab6ec361ea0d5695db609e50d8b46d1c5703eb2b810a268cff47870b31d91ba5de60bb1fa5d1e8452aaee87ace9281dd0c8fe135a016469cca2bb0650cba6202da3ff1157ad3a541037abb3b890645ab8e78ba4ad3f155ca0fa66ae897b5f23e7b962feb8d0a7eb6708f0338a8105e42ae641cb4f483bb31f08e44e485f5379980219f47b86624f0b22ff91bc49af4d43df916a56e399d7736bd25cc4b6dc35c05cb45704cbf3d12fd52d7694fe2bf2df8cd3f7f5202dc5c780dbe216fa617e1bc5bca9030e484c64f9065df55297e5d20cd325a8e13b7ea65e0548014379326f8a017daa9f462c9a125bd99f52278956f139de42ad08c1eaae058d73bcb4c6728f910dd541ba1116fd70a9f76ec10bb946aade1c1f6511b8d0099f9abdd83b667e188582032851cde427c0b3bb3d602e950c17464a33cf76f409c7f0693efb28d466d81b3fd5e3bee2caf42ce33a448e90c7f4c05722dacda3eb8277109e84c320db475c798e66e935feecd8a6048a4338a20fa0cc553b508c92dffaf62317508d4ab3a06c377d0967ec1155c8ddb71c83aff27d89d84ca5c79ed455ace1b7c9bd340fb1046b8003ab51570a71aff69cbad5bb43792ec2987e7671a46df1ec3e59829eb8b481ead0247e56ffcb5032660a08bb66545e43722a30cc796346ac1f05527a465d859f7a3d45537e4c0297f13e2437ad7187660a94b92b8d286a13e521561c9589ed967f85920a22b447ff1ba1154d21cb00dfbbc69df87b1fd44a8047392ce7e1e8e2c751ff29a104e93ec3b9707ef9f4dcbe01fc50d755304f47dbafa75af0ff039268eb8cc80df57cf9434e88038f372915882184a295e11e38738e7ba0b39ebafc7468cbd7cdb6fae58d771b861288903409ef73eea9a37c769219334dd4480b573e010339909ab16734ea7c5029c4bc83a9fc6f179d49952cd1a5a6cdda8536d0ce55d084127cc042fbf2349cfa9fcbc6d845c25c064dc1856aad10065901ad04fa46349f069c2f82add1b5b79e428d907e72e9401b73378b1fa8f23439517fc359ed1b1fa6589efa183f5910c74582fe615d9ab7c2db08fe84382eea3c5fd3614f489d277243b5e9ebd8dfe3fb660a6697db3546bf72160089f4ac5f276d0b3844f741e914bb63b684f19e03cd81d9b44b58c0e48ff0a732abe1550295c79aa6dc30340bba7d98546076525d2108521fa4114d63ca2c7eb42da7bae02306124dc13e93ea8e022d50cc8a56baf84bff17acd59ee9ec853d59ef971b1df0841e324955ddd1b8f0eeec57ae3aa924fedc3955bbf8ae50d8eba6e2e1b5de98ba449c19467c6015b7597ff802b54f6144b62053e237430678d3d125f3694c1839bb954ed2d9dfa645031a11640c72d6daf320edfa5277a5135179df489d439bee27407f82b7ff335bc1849b1d1019238d097b1da91aae704b3f0c487da254af52cd71385b57235b77ecf6df55a81e809da794c6c19f268add57c58c9aa0c78551b36a95cb64a9ad486e66f355fdfb672eb2868fb15c145d829784fa901ec6d0f5e753dce074cd418e602b02b991ca65f3c9ff7cc8647c92cfe0347236b43ffa191efd58814e523630aab27ef9a7a2057a412825033725984a21838d3567da4cbb38fffa063f281a5429062dcc24cfecc8cbe0131b496125d8b".match(/../g), h=>parseInt(h,16));
+const linear=new Float32Array(256);
+for(let v=0;v<256;v++){const z=v/255;linear[v]=z<=0.04045?z/12.92:Math.pow((z+0.055)/1.055,2.4);}
+function oklab(r,g,b){
+  const l=Math.cbrt(0.4122214708*r+0.5363325363*g+0.0514459929*b);
+  const m=Math.cbrt(0.2119034982*r+0.6806995451*g+0.1073969566*b);
+  const s=Math.cbrt(0.0883024619*r+0.2817188376*g+0.6299787005*b);
+  return [0.2104542553*l+0.793617785*m-0.0040720468*s,
+          1.9779984951*l-2.428592205*m+0.4505937099*s,
+          0.0259040371*l+0.7827717662*m-0.808675766*s];
+}
+const mixCandidates=[];
+const pigment=palette.map(p=>[linear[p[1]],linear[p[2]],linear[p[3]]]);
+const pigmentLab=pigment.map(p=>oklab(...p));
+function addMix(ids,weights){
+  let r=0,g=0,b=0;
+  for(let j=0;j<ids.length;j++){
+    const p=pigment[ids[j]],w=weights[j]/16;
+    r+=p[0]*w;g+=p[1]*w;b+=p[2]*w;
+  }
+  const lab=oklab(r,g,b);
+  // Mild preference for similar pigment colors at comparable average error.
+  // This limits contrast/grain without eliminating useful color mixtures.
+  let spread=0;
+  for(let j=0;j<ids.length;j++){
+    const p=pigmentLab[ids[j]],w=weights[j]/16;
+    spread+=w*((p[0]-lab[0])**2+1.4*((p[1]-lab[1])**2+(p[2]-lab[2])**2));
+  }
+  const codes=new Uint8Array(16);
+  let k=0;for(let j=0;j<ids.length;j++)for(let n=0;n<weights[j];n++)codes[k++]=ids[j];
+  mixCandidates.push({lab,penalty:0.018*spread,codes});
+}
+for(let a=0;a<6;a++){
+  addMix([a],[16]);
+  for(let b=a+1;b<6;b++){
+    for(let x=1;x<16;x++)addMix([a,b],[x,16-x]);
+    for(let c=b+1;c<6;c++){
+      for(let x=1;x<15;x++)for(let y=1;y<16-x;y++)
+        addMix([a,b,c],[x,y,16-x-y]);
+    }
+  }
+}
+const mixL=new Float32Array(mixCandidates.length),mixA=new Float32Array(mixCandidates.length),
+      mixB=new Float32Array(mixCandidates.length),mixP=new Float32Array(mixCandidates.length);
+mixCandidates.forEach((m,i)=>{mixL[i]=m.lab[0];mixA[i]=m.lab[1];mixB[i]=m.lab[2];mixP[i]=m.penalty;});
+const mixCache=new Uint16Array(32*32*32);
+function mixFor(r,g,b){
+  const qr=Math.round(r*31/255),qg=Math.round(g*31/255),qb=Math.round(b*31/255);
+  const key=(qr<<10)|(qg<<5)|qb;
+  if(mixCache[key])return mixCandidates[mixCache[key]-1];
+  const t=oklab(linear[Math.round(qr*255/31)],linear[Math.round(qg*255/31)],linear[Math.round(qb*255/31)]);
+  let best=Infinity,bestIndex=0;
+  for(let i=0;i<mixL.length;i++){
+    const dl=t[0]-mixL[i],da=t[1]-mixA[i],db=t[2]-mixB[i];
+    const e=dl*dl+1.4*(da*da+db*db)+mixP[i];
+    if(e<best){best=e;bestIndex=i;}
+  }
+  mixCache[key]=bestIndex+1;
+  return mixCandidates[bestIndex];
+}
+function naturalQuantize(data,w,h,lift){
+  const raw=new Uint8Array(w*h/2),pixels=data.data;
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+    const i=y*w+x,k=i*4;
+    let r=pixels[k],g=pixels[k+1],b=pixels[k+2];
+    // Preserve chromatic ratios while gently lifting darker tones.
+    const brightness=(0.2126*r+0.7152*g+0.0722*b)/255;
+    const gain=1+lift*(1-brightness)**2;
+    r=clamp(r*gain);g=clamp(g*gain);b=clamp(b*gain);
+    const mix=mixFor(r,g,b);
+    const n=blueNoise[(y&63)*64+(x&63)]>>4;
+    const p=palette[mix.codes[n]];
+    if(i&1)raw[i>>1]|=p[0];else raw[i>>1]=p[0]<<4;
+    pixels[k]=p[1];pixels[k+1]=p[2];pixels[k+2]=p[3];pixels[k+3]=255;
+  }
+  return raw;
+}
+
 function updateButton(){
   const allowed=["ready","upload_error"].includes(deviceState);
   send.disabled=uploadAccepted||!packed||processing||sending||!allowed;
@@ -114,7 +197,8 @@ function render(){
       ctx.drawImage(photo,-dw/2,-dh/2,dw,dh);
     }finally{ctx.restore();}
     const img=ctx.getImageData(0,0,W,H);
-    packed=quantize(img,W,H,$("dither").value==="1");
+    const mode=$("dither").value;
+    packed=mode==="natural"?naturalQuantize(img,W,H,Number($("lift").value)):quantize(img,W,H,mode==="1");
     ctx.putImageData(img,0,0);
     fileInfo.textContent="六色预览已生成 · 172800 字节";
   }catch(e){fileInfo.textContent="处理图片失败，试试 JPG 或 PNG。";packed=null;}
@@ -143,7 +227,7 @@ file.addEventListener("change",()=>{
   };
   im.src=url;
 });
-["fit","rotation","dither"].forEach(id=>$(id).addEventListener("change",scheduleRender));
+["fit","rotation","dither","lift"].forEach(id=>$(id).addEventListener("change",scheduleRender));
 const messages={
   ready:"相框已连接，选择照片后即可上传。",
   receiving:"正在接收照片…",

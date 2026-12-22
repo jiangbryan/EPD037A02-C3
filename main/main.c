@@ -57,7 +57,7 @@ static esp_err_t frame_reader(void *ctx, size_t off, uint8_t *buf, size_t len) {
 }
 static void refresh_task(void *unused) {
     (void)unused;
-    ESP_LOGI(TAG, "v0.5: RF stopped; waking panel for uploaded image");
+    ESP_LOGI(TAG, "v0.6: RF stopped; waking panel for uploaded image");
     const char *stage = "RESET/INIT";
     esp_err_t err = screen_driver_init();
     if (err == ESP_OK) {
@@ -100,7 +100,7 @@ static esp_err_t status_handler(httpd_req_t *req) {
     const char *d = detail;
     portEXIT_CRITICAL(&state_lock);
     char json[160];
-    snprintf(json, sizeof(json), "{\"state\":\"%s\",\"detail\":\"%s\",\"version\":\"0.5\"}", names[s], d);
+    snprintf(json, sizeof(json), "{\"state\":\"%s\",\"detail\":\"%s\",\"version\":\"0.6\"}", names[s], d);
     httpd_resp_set_type(req, "application/json");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     return httpd_resp_sendstr(req, json);
@@ -229,7 +229,7 @@ static bool start_ap(void) {
     return true;
 }
 void app_main(void) {
-    ESP_LOGI(TAG, "EPD037A02 C3 v0.5-photo: radio OFF, panel untouched. Press w for ONE upload; q cancels Wi-Fi. Restart for another photo.");
+    ESP_LOGI(TAG, "EPD037A02 C3 v0.6-photo: radio OFF, panel untouched. Press w for ONE upload; q cancels Wi-Fi. Restart for another photo.");
     image_partition = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, IMAGE_SUBTYPE, "epd_image");
     if (!image_partition || image_partition->size < SCREEN_FRAME_BYTES) {
         ESP_LOGE(TAG, "Image partition missing or too small");

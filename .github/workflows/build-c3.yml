@@ -29,10 +29,10 @@ jobs:
           grep -x 'CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192' sdkconfig
           grep -x 'CONFIG_ESP_PHY_MAX_WIFI_TX_POWER=10' sdkconfig
           mkdir -p dist
-          idf.py merge-bin -f raw -o "$PWD/dist/EPD037A02_C3_v0.5-photo.factory.bin"
-          test -s dist/EPD037A02_C3_v0.5-photo.factory.bin
+          idf.py merge-bin -f raw -o "$PWD/dist/EPD037A02_C3_v0.6-photo.factory.bin"
+          test -s dist/EPD037A02_C3_v0.6-photo.factory.bin
       - uses: actions/upload-artifact@v4
         with:
-          name: EPD037A02_C3_v0.5-photo
-          path: dist/EPD037A02_C3_v0.5-photo.factory.bin
+          name: EPD037A02_C3_v0.6-photo
+          path: dist/EPD037A02_C3_v0.6-photo.factory.bin
           if-no-files-found: error

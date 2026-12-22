@@ -28,6 +28,7 @@ static const char *TAG = "screen";
 typedef struct {
     spi_device_handle_t spi;
     SemaphoreHandle_t lock;
+    bool bus_ready;
     bool inited;
     bool refresh_observed;
 } screen_ctx_t;
@@ -195,8 +196,9 @@ static esp_err_t panel_refresh(void) {
 static uint8_t color_byte(screen_color_t color) { return (uint8_t)((color << 4) | color); }
 
 esp_err_t screen_driver_init(void) {
-    if (s_ctx.inited) return ESP_OK;
-    s_ctx.lock = xSemaphoreCreateMutex();
+    s_ctx.inited = false;
+    s_ctx.refresh_observed = false;
+    if (!s_ctx.lock) s_ctx.lock = xSemaphoreCreateMutex();
     if (s_ctx.lock == NULL) return ESP_ERR_NO_MEM;
 
     gpio_config_t io_out = {
@@ -227,8 +229,11 @@ esp_err_t screen_driver_init(void) {
         .max_transfer_sz = EINK_CHUNK_BYTES,
     };
     ESP_LOGI(TAG, "SPI setup: mode 0, 2 MHz, DMA blocks %d bytes", EINK_CHUNK_BYTES);
-    ESP_RETURN_ON_ERROR(spi_bus_initialize(EINK_SPI_HOST, &buscfg, SPI_DMA_CH_AUTO),
-                        TAG, "spi bus");
+    if (!s_ctx.bus_ready) {
+        ESP_RETURN_ON_ERROR(spi_bus_initialize(EINK_SPI_HOST, &buscfg, SPI_DMA_CH_AUTO),
+                            TAG, "spi bus");
+        s_ctx.bus_ready = true;
+    }
     spi_device_interface_config_t devcfg = {
         .clock_speed_hz = EINK_SPI_CLOCK_HZ,
         .mode = 0,
@@ -237,8 +242,10 @@ esp_err_t screen_driver_init(void) {
         .pre_cb = lcd_spi_pre_transfer_callback,
         .flags = SPI_DEVICE_NO_DUMMY,
     };
-    ESP_RETURN_ON_ERROR(spi_bus_add_device(EINK_SPI_HOST, &devcfg, &s_ctx.spi),
-                        TAG, "spi device");
+    if (!s_ctx.spi) {
+        ESP_RETURN_ON_ERROR(spi_bus_add_device(EINK_SPI_HOST, &devcfg, &s_ctx.spi),
+                            TAG, "spi device");
+    }
 
     ESP_LOGI(TAG, "pins SDA=%d CLK=%d CS=%d DC=%d RST=%d BUSY=%d",
              (int)eink_sda, (int)eink_clk, (int)eink_cs,
@@ -288,13 +295,36 @@ esp_err_t screen_driver_show_bars(void) {
     return err;
 }
 
+/* Read a full packed frame by chunks, without keeping a framebuffer in RAM. */
+esp_err_t screen_driver_show_image(screen_frame_reader_t reader, void *ctx) {
+    if (!s_ctx.inited || !reader) return ESP_ERR_INVALID_STATE;
+    uint8_t *chunk = heap_caps_malloc(EINK_CHUNK_BYTES, MALLOC_CAP_DMA | MALLOC_CAP_8BIT);
+    if (!chunk) return ESP_ERR_NO_MEM;
+    xSemaphoreTake(s_ctx.lock, portMAX_DELAY);
+    esp_err_t err = write_cmd(0x10);
+    if (err == ESP_OK) err = wait_busy("DATA");
+    for (size_t offset = 0; err == ESP_OK && offset < SCREEN_FRAME_BYTES;) {
+        size_t n = SCREEN_FRAME_BYTES - offset;
+        if (n > EINK_CHUNK_BYTES) n = EINK_CHUNK_BYTES;
+        err = reader(ctx, offset, chunk, n);
+        if (err == ESP_OK) err = write_data(chunk, n);
+        offset += n;
+        // Yield regularly so the Wi-Fi and HTTP server stay responsive.
+        vTaskDelay(1);
+    }
+    free(chunk);
+    if (err == ESP_OK) err = panel_refresh();
+    xSemaphoreGive(s_ctx.lock);
+    return err;
+}
+
 esp_err_t screen_driver_deep_sleep(void) {
     if (!s_ctx.inited) return ESP_ERR_INVALID_STATE;
     xSemaphoreTake(s_ctx.lock, portMAX_DELAY);
     esp_err_t err = write_cmd(0x07);
     if (err == ESP_OK) err = write_data_byte(0xA5);
     xSemaphoreGive(s_ctx.lock);
-    if (err == ESP_OK) ESP_LOGI(TAG, "deep sleep");
+    if (err == ESP_OK) { s_ctx.inited = false; ESP_LOGI(TAG, "deep sleep"); }
     return err;
 }
 

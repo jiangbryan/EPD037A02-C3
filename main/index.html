@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>鱼鹰六色相册</title>
+<style>
+*{box-sizing:border-box}body{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;background:#f1f0ec;color:#222;margin:0;padding:24px 14px;line-height:1.5}
+main{max-width:700px;margin:auto}h1{font-size:25px;margin:0 0 3px}header p{color:#666;margin:0 0 18px;font-size:14px}
+.card{background:white;border:1px solid #dddcd6;border-radius:16px;padding:16px;margin:12px 0}
+canvas{width:100%;height:auto;display:block;background:#ebe8de;border:1px solid #ddd9cb;border-radius:8px;image-rendering:auto}
+.controls{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:14px 0}
+label{display:block;font-size:14px;font-weight:600}select,input[type=file],button{font:inherit}
+select{width:100%;height:42px;border:1px solid #d1cfc6;border-radius:8px;background:white;padding:6px;color:#222;margin-top:4px}
+input[type=file]{max-width:100%;display:block;margin:7px 0 3px}button{width:100%;background:#234b40;color:white;border:0;padding:13px;border-radius:10px;font-weight:600;cursor:pointer}
+button:disabled{opacity:.48;cursor:not-allowed}small{color:#67675d;display:block;margin-top:8px}
+#status{font-size:14px;margin:0;overflow-wrap:anywhere}#status[data-kind=warning]{color:#9a5508}#status[data-kind=failed]{color:#a12626}
+.swatches{display:flex;gap:4px;margin-top:10px}.swatches i{display:block;flex:1;height:10px;border-radius:3px;border:1px solid #0001}
+@media(max-width:360px){.controls{grid-template-columns:1fr}}
+</style>
+</head>
+<body><main>
+<header><h1>鱼鹰六色相册</h1><p>720 × 480 · Wi-Fi 本地传图 · v0.4</p></header>
+<section class="card">
+<label for="file">选择照片</label>
+<input type="file" id="file" accept="image/*">
+<small id="fileInfo">支持浏览器可读取的 JPG、PNG、WebP 等图片。</small>
+<div class="controls">
+<label>画面布局<select id="fit"><option value="cover">填满屏幕（裁切）</option><option value="contain">完整照片（留白）</option></select></label>
+<label>旋转方向<select id="rotation"><option value="0">0°（横向）</option><option value="90">90°</option><option value="180">180°</option><option value="270">270°</option></select></label>
+<label>颜色处理<select id="dither"><option value="1">六色抖动（照片）</option><option value="0">纯色块（文字／插画）</option></select></label>
+</div>
+<canvas id="preview" width="720" height="480" aria-label="六色照片预览"></canvas>
+<div class="swatches" aria-label="六色色板"><i style="background:#1e1b19"></i><i style="background:#eeeadb"></i><i style="background:#f5d32d"></i><i style="background:#bb312d"></i><i style="background:#234c8e"></i><i style="background:#2a7943"></i></div>
+<small>预览是近似色；实物受环境光与面板色彩影响。竖放相框可选 90° 或 270°。</small>
+</section>
+<section class="card">
+<button type="button" id="send" disabled>上传并刷新屏幕</button>
+<small>刷屏可能需要几十秒，请保持 USB 供电，不要重复上传。</small>
+</section>
+<section class="card" aria-live="polite"><p id="status">正在连接相框…</p></section>
+</main>
+<script>
+"use strict";
+const W=720,H=480;
+const palette=[
+  [0,30,27,25],[1,238,234,219],[2,245,211,45],
+  [3,187,49,45],[5,35,76,142],[6,42,121,67]
+];
+const $=id=>document.getElementById(id);
+const canvas=$("preview"), ctx=canvas.getContext("2d",{willReadFrequently:true});
+const file=$("file"), fileInfo=$("fileInfo"), send=$("send"), statusEl=$("status");
+let photo=null, packed=null, deviceState="offline", sending=false, processing=false, fileGeneration=0;
+let notice="", renderTimer=0;
+ctx.fillStyle="#eeeadb";ctx.fillRect(0,0,W,H);
+function clamp(x){return Math.max(0,Math.min(255,x));}
+function nearest(r,g,b){
+  let best=palette[0],distance=Infinity;
+  for(const p of palette){
+    const dr=r-p[1],dg=g-p[2],db=b-p[3];
+    const n=dr*dr*0.30+dg*dg*0.50+db*db*0.20;
+    if(n<distance){best=p;distance=n;}
+  }return best;
+}
+// The raw controller scan stream is 720*480 pixels; two 4-bit codes per byte.
+function quantize(data,w,h,useDither){
+  const raw=new Uint8Array(w*h/2), pixels=data.data;
+  let row=new Float32Array((w+2)*3), next=new Float32Array((w+2)*3);
+  for(let y=0;y<h;y++){
+    // Serpentine Floyd-Steinberg; boundaries have unused padding cells.
+    const dir=y%2===0?1:-1;
+    for(let step=0;step<w;step++){
+      const x=dir===1?step:w-1-step, i=y*w+x, k=i*4, j=(x+1)*3;
+      const r=clamp(pixels[k]+row[j]),g=clamp(pixels[k+1]+row[j+1]),b=clamp(pixels[k+2]+row[j+2]);
+      const p=nearest(r,g,b);
+      if(i&1)raw[i>>1]|=p[0];else raw[i>>1]=p[0]<<4;
+      pixels[k]=p[1];pixels[k+1]=p[2];pixels[k+2]=p[3];pixels[k+3]=255;
+      if(useDither){
+        for(let ch=0;ch<3;ch++){
+          const e=(ch===0?r:ch===1?g:b)-p[ch+1];
+          row[j+dir*3+ch]+=e*7/16;
+          next[j-dir*3+ch]+=e*3/16;
+          next[j+ch]+=e*5/16;
+          next[j+dir*3+ch]+=e/16;
+        }
+      }
+    }
+    const old=row;row=next;next=old;next.fill(0);
+  }
+  return raw;
+}
+function updateButton(){
+  const allowed=["ready","done","warning","upload_error"].includes(deviceState);
+  send.disabled=!packed||processing||sending||!allowed;
+}
+function setStatus(message,kind=""){
+  statusEl.textContent=message;statusEl.dataset.kind=kind;
+}
+function render(){
+  if(!photo)return;
+  processing=true;packed=null;updateButton();
+  try{
+    const deg=Number($("rotation").value),swap=deg===90||deg===270;
+    const tw=swap?H:W, th=swap?W:H;
+    const sx=tw/photo.naturalWidth,sy=th/photo.naturalHeight;
+    const s=$("fit").value==="cover"?Math.max(sx,sy):Math.min(sx,sy);
+    ctx.save();
+    try{
+      ctx.fillStyle="#eeeadb";ctx.fillRect(0,0,W,H);
+      ctx.translate(W/2,H/2);ctx.rotate(deg*Math.PI/180);
+      ctx.imageSmoothingEnabled=true;ctx.imageSmoothingQuality="high";
+      const dw=photo.naturalWidth*s,dh=photo.naturalHeight*s;
+      ctx.drawImage(photo,-dw/2,-dh/2,dw,dh);
+    }finally{ctx.restore();}
+    const img=ctx.getImageData(0,0,W,H);
+    packed=quantize(img,W,H,$("dither").value==="1");
+    ctx.putImageData(img,0,0);
+    fileInfo.textContent="六色预览已生成 · 172800 字节";
+  }catch(e){fileInfo.textContent="处理图片失败，试试 JPG 或 PNG。";packed=null;}
+  processing=false;updateButton();
+}
+function scheduleRender(){
+  if(!photo)return;
+  clearTimeout(renderTimer);packed=null;processing=true;updateButton();
+  fileInfo.textContent="正在生成六色预览…";
+  renderTimer=setTimeout(render,30);
+}
+file.addEventListener("change",()=>{
+  const generation=++fileGeneration, f=file.files[0];
+  clearTimeout(renderTimer);photo=null;packed=null;processing=false;updateButton();
+  if(!f){fileInfo.textContent="请选择照片。";return;}
+  processing=true;fileInfo.textContent="正在读取照片…";updateButton();
+  const url=URL.createObjectURL(f),im=new Image();
+  im.onload=()=>{
+    URL.revokeObjectURL(url);if(generation!==fileGeneration)return;
+    photo=im;$("rotation").value=im.naturalWidth<im.naturalHeight?"90":"0";
+    scheduleRender();
+  };
+  im.onerror=()=>{
+    URL.revokeObjectURL(url);if(generation!==fileGeneration)return;
+    processing=false;fileInfo.textContent="无法打开该格式，请选择 JPG 或 PNG。";updateButton();
+  };
+  im.src=url;
+});
+["fit","rotation","dither"].forEach(id=>$(id).addEventListener("change",scheduleRender));
+const messages={
+  ready:"相框已连接，选择照片后即可上传。",
+  receiving:"正在接收照片…",
+  refreshing:"照片已接收，正在刷屏。请保持供电。",
+  done:"刷新完成，屏幕已休眠。可继续选择下一张照片。",
+  warning:"指令已发送，但未检测到 BUSY 刷新脉冲。请检查实物是否已经换图。",
+  failed:"驱动异常，已停止。请检查接线和电源，然后按 RST 重启 ESP32。",
+  upload_error:"照片接收失败，可重新上传。"
+};
+async function poll(){
+  if(!sending){
+    try{
+      const r=await fetch("/status",{cache:"no-store"});
+      if(!r.ok)throw Error("status");
+      const data=await r.json();
+      deviceState=data.state;
+      const extra=deviceState==="failed"?" ("+data.detail+")":"";
+      setStatus((notice?notice+" · ":"")+(messages[deviceState]||"未知状态")+extra,deviceState);
+    }catch(e){deviceState="offline";setStatus("未连接相框，请确认 Wi-Fi 已连接 EPD-Photo。","failed");}
+    updateButton();
+  }
+  setTimeout(poll,1500);
+}
+send.addEventListener("click",async()=>{
+  if(send.disabled||!packed)return;
+  sending=true;notice="";const body=packed;updateButton();setStatus("正在上传照片…");
+  try{
+    const r=await fetch("/upload",{method:"POST",headers:{"Content-Type":"application/octet-stream"},body});
+    if(!r.ok)throw Error("HTTP "+r.status);
+    deviceState="refreshing";setStatus(messages.refreshing);
+  }catch(e){
+    notice="上传未确认，请查看相框状态";
+    deviceState="offline";
+    setStatus(notice,"warning");
+  }finally{sending=false;updateButton();}
+});
+poll();
+</script>
+</body>
+</html>

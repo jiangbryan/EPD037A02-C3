@@ -9,4 +9,11 @@ idf_component_register(
         esp_driver_spi
         esp_driver_gpio
         esp_common
+        esp_wifi
+        esp_event
+        esp_netif
+        esp_http_server
+        nvs_flash
+        esp_partition
+    EMBED_TXTFILES "index.html"
 )

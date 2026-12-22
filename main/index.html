@@ -21,20 +21,20 @@ button:disabled{opacity:.48;cursor:not-allowed}small{color:#67675d;display:block
 </style>
 </head>
 <body><main>
-<header><h1>鱼鹰六色相册</h1><p>720 × 480 · Wi-Fi 本地传图 · v0.6</p></header>
+<header><h1>鱼鹰六色相册</h1><p>720 × 480 · Wi-Fi 本地传图 · v0.7</p></header>
 <section class="card">
 <label for="file">选择照片</label>
-<input type="file" id="file" accept="image/*">
-<small id="fileInfo">支持浏览器可读取的 JPG、PNG、WebP 等图片。</small>
+<input type="file" id="file" accept="image/*,.bin">
+<small id="fileInfo">支持 JPG、PNG、WebP 等照片及官方 Pillow 转换的 E6 BIN。</small>
 <div class="controls">
 <label>画面布局<select id="fit"><option value="cover">填满屏幕（裁切）</option><option value="contain">完整照片（留白）</option></select></label>
 <label>旋转方向<select id="rotation"><option value="0">0°（横向）</option><option value="90">90°</option><option value="180">180°</option><option value="270">270°</option></select></label>
-<label>颜色处理<select id="dither"><option value="natural">自然照片（蓝噪声）</option><option value="1">经典抖动（v0.5）</option><option value="0">纯色块（文字／插画）</option></select></label>
+<label>颜色处理<select id="dither"><option value="official-fs">鱼鹰官方参数 · 照片抖动</option><option value="official-none">鱼鹰官方参数 · 无抖动</option><option value="natural">v0.6 自然照片（蓝噪声）</option><option value="1">经典抖动（v0.5）</option><option value="0">纯色块（文字／插画）</option></select></label>
 <label>暗部提亮（自然模式）<select id="lift"><option value="0">不提亮</option><option value="0.32" selected>适度提亮</option><option value="0.60">加强提亮</option></select></label>
 </div>
 <canvas id="preview" width="720" height="480" aria-label="六色照片预览"></canvas>
 <div class="swatches" aria-label="六色色板"><i style="background:#1e1b19"></i><i style="background:#eeeadb"></i><i style="background:#f5d32d"></i><i style="background:#bb312d"></i><i style="background:#234c8e"></i><i style="background:#2a7943"></i></div>
-<small>自然模式减少方向性条纹；可切换经典模式比较。预览是近似色，实物受面板与环境光影响。竖放相框可选 90° 或 270°。</small>
+<small>官方参数模式采用 Lanczos3 和官方六色色板（浏览器移植），不加提亮；可切换 v0.6 蓝噪声对比。Pillow 生成的 172800 字节 BIN 也可直接选择上传。实物颜色以屏幕为准。竖放相框可选 90° 或 270°。</small>
 </section>
 <section class="card">
 <button type="button" id="send" disabled>上传并刷新屏幕</button>
@@ -173,8 +173,125 @@ function naturalQuantize(data,w,h,lift){
   return raw;
 }
 
+
+/* OSPTEK EPD037A02 palette and conversion sequence, CC BY 4.0.
+   Browser implementation of Lanczos3 and standard raster Floyd-Steinberg;
+   Pillow's own exact implementation is provided in tools/official_convert.py.
+   https://gitee.com/osptek/display-epd-3.7inch-480x720 */
+const officialPalette=[
+  [0,0,0,0],[1,255,255,255],[2,255,230,0],
+  [3,220,20,20],[5,20,80,220],[6,20,160,60]
+];
+function kernel(x){
+  x=Math.abs(x);
+  if(x===0)return 1;
+  if(x>=3)return 0;
+  const p=Math.PI*x;
+  return Math.sin(p)/p*Math.sin(p/3)/(p/3);
+}
+function coefficients(srcSize,start,span,dstSize){
+  const scale=span/dstSize,filterScale=Math.max(1,scale),radius=3*filterScale;
+  const all=[];
+  for(let i=0;i<dstSize;i++){
+    const center=start+(i+0.5)*scale;
+    let lo=Math.max(0,Math.ceil(center-radius-0.5)),hi=Math.min(srcSize-1,Math.floor(center+radius-0.5));
+    const weight=new Float64Array(hi-lo+1);
+    let total=0;
+    for(let j=lo;j<=hi;j++){const v=kernel((j+0.5-center)/filterScale);weight[j-lo]=v;total+=v;}
+    for(let j=0;j<weight.length;j++)weight[j]/=total;
+    all.push({lo,weight});
+  }
+  return all;
+}
+function lanczos(pixels,sw,sh,x0,y0,cw,ch,dw,dh){
+  const xc=coefficients(sw,x0,cw,dw),yc=coefficients(sh,y0,ch,dh);
+  const first=yc[0].lo,last=yc[dh-1].lo+yc[dh-1].weight.length;
+  const mid=new Uint8ClampedArray((last-first)*dw*3);
+  for(let y=first;y<last;y++)for(let x=0;x<dw;x++){
+    const c=xc[x];let r=0,g=0,b=0;
+    for(let j=0;j<c.weight.length;j++){
+      const k=(y*sw+c.lo+j)*4,v=c.weight[j];
+      r+=pixels[k]*v;g+=pixels[k+1]*v;b+=pixels[k+2]*v;
+    }
+    const k=((y-first)*dw+x)*3;mid[k]=r;mid[k+1]=g;mid[k+2]=b;
+  }
+  const out=new Uint8ClampedArray(dw*dh*4);
+  for(let y=0;y<dh;y++)for(let x=0;x<dw;x++){
+    const c=yc[y];let r=0,g=0,b=0;
+    for(let j=0;j<c.weight.length;j++){
+      const k=((c.lo+j-first)*dw+x)*3,v=c.weight[j];
+      r+=mid[k]*v;g+=mid[k+1]*v;b+=mid[k+2]*v;
+    }
+    const k=(y*dw+x)*4;out[k]=r;out[k+1]=g;out[k+2]=b;out[k+3]=255;
+  }
+  return out;
+}
+function officialCanvas(photo,deg,mode){
+  const swap=deg===90||deg===270;
+  const sw=swap?photo.naturalHeight:photo.naturalWidth,sh=swap?photo.naturalWidth:photo.naturalHeight;
+  if(sw*sh>40000000)throw Error("large photo; use Pillow tool or a smaller image");
+  const source=document.createElement("canvas");source.width=sw;source.height=sh;
+  const sc=source.getContext("2d",{willReadFrequently:true});
+  sc.fillStyle="#fff";sc.fillRect(0,0,sw,sh);
+  sc.translate(sw/2,sh/2);sc.rotate(deg*Math.PI/180);
+  sc.drawImage(photo,-photo.naturalWidth/2,-photo.naturalHeight/2);
+  const src=sc.getImageData(0,0,sw,sh).data;
+  let dw=W,dh=H,x0=0,y0=0,cw=sw,ch=sh;
+  if(mode==="cover"){
+    if(sw/sh>W/H){cw=sh*W/H;x0=(sw-cw)/2;}
+    else{ch=sw*H/W;y0=(sh-ch)/2;}
+  }else{
+    const ratio=Math.min(W/sw,H/sh);
+    dw=Math.max(1,Math.round(sw*ratio));dh=Math.max(1,Math.round(sh*ratio));
+  }
+  const dst=lanczos(src,sw,sh,x0,y0,cw,ch,dw,dh);
+  source.width=1;source.height=1;
+  const img=ctx.createImageData(W,H);img.data.fill(255);
+  const ox=Math.round((W-dw)/2),oy=Math.round((H-dh)/2);
+  for(let y=0;y<dh;y++)img.data.set(dst.subarray(y*dw*4,(y+1)*dw*4),((oy+y)*W+ox)*4);
+  return img;
+}
+function officialQuantize(img,w,h,dither){
+  const dst=new Uint8Array(w*h/2),px=img.data;
+  let row=new Float32Array((w+2)*3),next=new Float32Array((w+2)*3);
+  for(let y=0;y<h;y++){
+    for(let x=0;x<w;x++){
+      const k=(y*w+x)*4,j=(x+1)*3,i=y*w+x;
+      const r=clamp(px[k]+row[j]),g=clamp(px[k+1]+row[j+1]),b=clamp(px[k+2]+row[j+2]);
+      let best=Infinity,p=officialPalette[0];
+      for(const c of officialPalette){
+        const n=(r-c[1])**2+(g-c[2])**2+(b-c[3])**2;
+        if(n<best){best=n;p=c;}
+      }
+      if(i&1)dst[i>>1]|=p[0];else dst[i>>1]=p[0]<<4;
+      if(dither)for(let ch=0;ch<3;ch++){
+        const e=(ch===0?r:ch===1?g:b)-p[ch+1];
+        row[j+3+ch]+=e*7/16;next[j-3+ch]+=e*3/16;
+        next[j+ch]+=e*5/16;next[j+3+ch]+=e/16;
+      }
+      px[k]=p[1];px[k+1]=p[2];px[k+2]=p[3];px[k+3]=255;
+    }
+    const tmp=row;row=next;next=tmp;next.fill(0);
+  }
+  return dst;
+}
+function previewRaw(raw){
+  if(raw.length!==W*H/2)throw Error("BIN must be 172800 bytes");
+  const img=ctx.createImageData(W,H),pmap=new Map(officialPalette.map(p=>[p[0],p]));
+  for(let i=0;i<W*H;i++){
+    const p=pmap.get(i&1?raw[i>>1]&15:raw[i>>1]>>4);
+    if(!p)throw Error("Invalid controller code");
+    img.data.set([p[1],p[2],p[3],255],i*4);
+  }
+  ctx.putImageData(img,0,0);
+}
+let activityTime=0;
+function noteActivity(){
+  if(Date.now()-activityTime<1500)return;
+  activityTime=Date.now();fetch("/activity",{method:"POST",cache:"no-store"}).catch(()=>{});
+}
 function updateButton(){
-  const allowed=["ready","upload_error"].includes(deviceState);
+  const allowed=["ready","upload_error","done","warning"].includes(deviceState);
   send.disabled=uploadAccepted||!packed||processing||sending||!allowed;
 }
 function setStatus(message,kind=""){
@@ -185,6 +302,15 @@ function render(){
   processing=true;packed=null;updateButton();
   try{
     const deg=Number($("rotation").value),swap=deg===90||deg===270;
+    const mode=$("dither").value;
+    $("lift").disabled=mode!=="natural";
+    if(mode.startsWith("official")){
+      const img=officialCanvas(photo,deg,$("fit").value);
+      packed=officialQuantize(img,W,H,mode==="official-fs");
+      ctx.putImageData(img,0,0);
+      fileInfo.textContent="鱼鹰官方参数预览已生成 · 172800 字节";
+      processing=false;updateButton();return;
+    }
     const tw=swap?H:W, th=swap?W:H;
     const sx=tw/photo.naturalWidth,sy=th/photo.naturalHeight;
     const s=$("fit").value==="cover"?Math.max(sx,sy):Math.min(sx,sy);
@@ -197,11 +323,10 @@ function render(){
       ctx.drawImage(photo,-dw/2,-dh/2,dw,dh);
     }finally{ctx.restore();}
     const img=ctx.getImageData(0,0,W,H);
-    const mode=$("dither").value;
     packed=mode==="natural"?naturalQuantize(img,W,H,Number($("lift").value)):quantize(img,W,H,mode==="1");
     ctx.putImageData(img,0,0);
     fileInfo.textContent="六色预览已生成 · 172800 字节";
-  }catch(e){fileInfo.textContent="处理图片失败，试试 JPG 或 PNG。";packed=null;}
+  }catch(e){fileInfo.textContent="处理图片失败，请尝试较小照片或 Pillow BIN。";packed=null;}
   processing=false;updateButton();
 }
 function scheduleRender(){
@@ -210,11 +335,21 @@ function scheduleRender(){
   fileInfo.textContent="正在生成六色预览…";
   renderTimer=setTimeout(render,30);
 }
-file.addEventListener("change",()=>{
+file.addEventListener("change",async()=>{
+  noteActivity();
   const generation=++fileGeneration, f=file.files[0];
   clearTimeout(renderTimer);photo=null;packed=null;processing=false;updateButton();
   if(!f){fileInfo.textContent="请选择照片。";return;}
   processing=true;fileInfo.textContent="正在读取照片…";updateButton();
+  if(/\.bin$/i.test(f.name)){
+    try{
+      const raw=new Uint8Array(await f.arrayBuffer());
+      if(generation!==fileGeneration)return;
+      previewRaw(raw);packed=raw;
+      fileInfo.textContent="E6 BIN 已验证 · 172800 字节（原样上传）";
+    }catch(e){if(generation!==fileGeneration)return;packed=null;fileInfo.textContent="BIN 无效：需要 172800 字节且仅包含六种 E6 色码。";}
+    processing=false;updateButton();return;
+  }
   const url=URL.createObjectURL(f),im=new Image();
   im.onload=()=>{
     URL.revokeObjectURL(url);if(generation!==fileGeneration)return;
@@ -227,33 +362,38 @@ file.addEventListener("change",()=>{
   };
   im.src=url;
 });
-["fit","rotation","dither","lift"].forEach(id=>$(id).addEventListener("change",scheduleRender));
+["fit","rotation","dither","lift"].forEach(id=>$(id).addEventListener("change",()=>{noteActivity();$("lift").disabled=$("dither").value!=="natural";scheduleRender();}));
+$("lift").disabled=true;
 const messages={
   ready:"相框已连接，选择照片后即可上传。",
   receiving:"正在接收照片…",
-  staged:"照片已接收。Wi-Fi 即将自动断开，随后开始刷屏。请保持供电并观察屏幕。下次传图需要重启并按 w。",
+  staged:"照片已接收。Wi-Fi 即将自动断开，随后开始刷屏。请保持供电并观察屏幕。刷屏完成且温度正常后会重新开启 Wi-Fi，请重新连接 EPD-Photo。",
   refreshing:"正在刷屏。请保持供电。",
-  done:"刷新完成，屏幕已休眠。下次传图需重启并按 w。",
-  warning:"指令已发送，但未检测到 BUSY 刷新脉冲。请检查实物是否已经换图。",
+  done:"刷新完成，屏幕已休眠。可继续上传下一张照片。",
+  warning:"上次未检测到 BUSY 刷新脉冲，请检查实物；可继续上传下一张。",
   failed:"驱动异常，已停止。请检查接线和电源，然后按 RST 重启 ESP32。",
   upload_error:"照片接收失败，可重新上传。"
 };
 async function poll(){
-  if(uploadAccepted)return;
   if(!sending){
+    const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),4000);
     try{
-      const r=await fetch("/status",{cache:"no-store"});
+      const r=await fetch("/status",{cache:"no-store",signal:controller.signal});
       if(!r.ok)throw Error("status");
       const data=await r.json();
-      if(uploadAccepted)return;
       deviceState=data.state;
-      if(deviceState==="staged")uploadAccepted=true;
+      if(deviceState==="staged"||deviceState==="refreshing")uploadAccepted=true;
+      else if(["ready","done","warning","upload_error","failed"].includes(deviceState))uploadAccepted=false;
       const extra=deviceState==="failed"?" ("+data.detail+")":"";
       setStatus((notice?notice+" · ":"")+(messages[deviceState]||"未知状态")+extra,deviceState);
-    }catch(e){if(uploadAccepted)return;deviceState="offline";setStatus("未连接相框，请确认 Wi-Fi 已连接 EPD-Photo。","failed");}
+      if(["ready","done","warning"].includes(deviceState))notice="";
+    }catch(e){
+      deviceState="offline";
+      setStatus(uploadAccepted?"照片已接收，正在等待刷屏及 Wi-Fi 恢复；请保持供电，必要时手动重连。":"未连接相框，请确认 Wi-Fi 已连接 EPD-Photo。",uploadAccepted?"warning":"failed");
+    }finally{clearTimeout(timeout);}
     updateButton();
   }
-  setTimeout(poll,1500);
+  setTimeout(poll,2000);
 }
 send.addEventListener("click",async()=>{
   if(send.disabled||!packed)return;

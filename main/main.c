@@ -10,6 +10,7 @@
 #include "esp_event.h"
 #include "esp_netif.h"
 #include "esp_wifi.h"
+#include "esp_wifi_default.h"
 #include "esp_http_server.h"
 #include "esp_partition.h"
 #include "nvs_flash.h"
@@ -28,6 +29,19 @@ static portMUX_TYPE state_lock = portMUX_INITIALIZER_UNLOCKED;
 typedef enum { READY, RECEIVING, REFRESHING, DONE, WARNING, FAILED, UPLOAD_ERROR, STAGED } photo_state_t;
 static photo_state_t state = READY;
 static const char *detail = "ready";
+static TickType_t last_activity;
+static void touch_activity(void) {
+    TickType_t now = xTaskGetTickCount();
+    portENTER_CRITICAL(&state_lock);
+    last_activity = now;
+    portEXIT_CRITICAL(&state_lock);
+}
+static TickType_t activity_at(void) {
+    portENTER_CRITICAL(&state_lock);
+    TickType_t t = last_activity;
+    portEXIT_CRITICAL(&state_lock);
+    return t;
+}
 extern const unsigned char index_html_start[] asm("_binary_index_html_start");
 
 static void set_state(photo_state_t next, const char *why) {
@@ -44,7 +58,7 @@ static photo_state_t get_state(void) {
 }
 static bool reserve_upload(void) {
     portENTER_CRITICAL(&state_lock);
-    bool ok = state == READY || state == UPLOAD_ERROR;
+    bool ok = state == READY || state == UPLOAD_ERROR || state == DONE || state == WARNING;
     if (ok) {
         state = RECEIVING;
         detail = "receiving";
@@ -57,7 +71,7 @@ static esp_err_t frame_reader(void *ctx, size_t off, uint8_t *buf, size_t len) {
 }
 static void refresh_task(void *unused) {
     (void)unused;
-    ESP_LOGI(TAG, "v0.6: RF stopped; waking panel for uploaded image");
+    ESP_LOGI(TAG, "v0.7: RF stopped; waking panel for uploaded image");
     const char *stage = "RESET/INIT";
     esp_err_t err = screen_driver_init();
     if (err == ESP_OK) {
@@ -89,6 +103,7 @@ static esp_err_t text_response(httpd_req_t *req, const char *status, const char 
     return httpd_resp_sendstr(req, msg);
 }
 static esp_err_t root_handler(httpd_req_t *req) {
+    touch_activity();
     httpd_resp_set_type(req, "text/html; charset=utf-8");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     return httpd_resp_send(req, (const char *)index_html_start, HTTPD_RESP_USE_STRLEN);
@@ -100,10 +115,14 @@ static esp_err_t status_handler(httpd_req_t *req) {
     const char *d = detail;
     portEXIT_CRITICAL(&state_lock);
     char json[160];
-    snprintf(json, sizeof(json), "{\"state\":\"%s\",\"detail\":\"%s\",\"version\":\"0.6\"}", names[s], d);
+    snprintf(json, sizeof(json), "{\"state\":\"%s\",\"detail\":\"%s\",\"version\":\"0.7\"}", names[s], d);
     httpd_resp_set_type(req, "application/json");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     return httpd_resp_sendstr(req, json);
+}
+static esp_err_t activity_handler(httpd_req_t *req) {
+    touch_activity();
+    return text_response(req, "200 OK", "ok");
 }
 static esp_err_t upload_handler(httpd_req_t *req) {
     if (req->content_len != SCREEN_FRAME_BYTES)
@@ -115,6 +134,7 @@ static esp_err_t upload_handler(httpd_req_t *req) {
         return text_response(req, "415 Unsupported Media Type", "Expected application/octet-stream.");
     if (!reserve_upload())
         return text_response(req, "409 Conflict", "Panel is busy or needs a reboot after an error.");
+    touch_activity();
     const size_t erased = (SCREEN_FRAME_BYTES + 4095U) & ~4095U;
     esp_err_t err = esp_partition_erase_range(image_partition, 0, erased);
     if (err != ESP_OK) {
@@ -158,11 +178,13 @@ static esp_err_t upload_handler(httpd_req_t *req) {
     return ack;
 }
 
-#define AP_LIMIT_MS 300000
+#define AP_LIMIT_MS 1800000
+#define REOPEN_COOLDOWN_MS 5000
 #define MAX_DIE_C 65.0f
 #define MAX_RISE_C 20.0f
 static httpd_handle_t server;
-static bool wifi_initialized, wifi_started;
+static bool wifi_initialized, wifi_started, platform_ready;
+static esp_netif_t *ap_netif;
 static temperature_sensor_handle_t temp_sensor;
 static float baseline;
 static bool step(const char *name, esp_err_t e) {
@@ -189,13 +211,21 @@ static bool stop_network(void) {
         if (step("WIFI_DEINIT", esp_wifi_deinit())) wifi_initialized = false;
         else ok = false;
     }
-    return ok && !server && !wifi_started && !wifi_initialized;
+    if (ap_netif && !wifi_initialized && !wifi_started) {
+        esp_netif_destroy_default_wifi(ap_netif);
+        ap_netif = NULL;
+    }
+    return ok && !server && !wifi_started && !wifi_initialized && !ap_netif;
 }
 static bool start_ap(void) {
-    if (!step("NVS_INIT", nvs_flash_init())) return false;
-    if (!step("NETIF_INIT", esp_netif_init())) return false;
-    if (!step("EVENT_LOOP", esp_event_loop_create_default())) return false;
-    if (!esp_netif_create_default_wifi_ap()) return false;
+    if (!platform_ready) {
+        if (!step("NVS_INIT", nvs_flash_init())) return false;
+        if (!step("NETIF_INIT", esp_netif_init())) return false;
+        if (!step("EVENT_LOOP", esp_event_loop_create_default())) return false;
+        platform_ready = true;
+    }
+    ap_netif = esp_netif_create_default_wifi_ap();
+    if (!ap_netif) return false;
     wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
     if (!step("WIFI_INIT", esp_wifi_init(&init))) return false;
     wifi_initialized = true;
@@ -221,15 +251,18 @@ static bool start_ap(void) {
     if (!step("HTTP_START", httpd_start(&server, &http_cfg))) return false;
     const httpd_uri_t root = {.uri = "/", .method = HTTP_GET, .handler = root_handler};
     const httpd_uri_t status = {.uri = "/status", .method = HTTP_GET, .handler = status_handler};
+    const httpd_uri_t activity = {.uri = "/activity", .method = HTTP_POST, .handler = activity_handler};
     const httpd_uri_t upload = {.uri = "/upload", .method = HTTP_POST, .handler = upload_handler};
     if (!step("HTTP_ROOT", httpd_register_uri_handler(server, &root)) ||
         !step("HTTP_STATUS", httpd_register_uri_handler(server, &status)) ||
+        !step("HTTP_ACTIVITY", httpd_register_uri_handler(server, &activity)) ||
         !step("HTTP_UPLOAD", httpd_register_uri_handler(server, &upload))) return false;
-    ESP_LOGI(TAG, "AP_READY SSID=%s http://192.168.4.1/ max_tx=%d quarter-dBm; 300 s limit", AP_SSID, (int)power);
+    ESP_LOGI(TAG, "AP_READY SSID=%s http://192.168.4.1/ max_tx=%d quarter-dBm; 1800 s idle limit", AP_SSID, (int)power);
+    touch_activity();
     return true;
 }
 void app_main(void) {
-    ESP_LOGI(TAG, "EPD037A02 C3 v0.6-photo: radio OFF, panel untouched. Press w for ONE upload; q cancels Wi-Fi. Restart for another photo.");
+    ESP_LOGI(TAG, "EPD037A02 C3 v0.7-photo: radio OFF, panel untouched. Press w to open Wi-Fi; q cancels. RF off during refresh; reopen after guarded cooldown.");
     image_partition = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, IMAGE_SUBTYPE, "epd_image");
     if (!image_partition || image_partition->size < SCREEN_FRAME_BYTES) {
         ESP_LOGE(TAG, "Image partition missing or too small");
@@ -238,40 +271,54 @@ void app_main(void) {
     temperature_sensor_config_t cfg = TEMPERATURE_SENSOR_CONFIG_DEFAULT(-10, 80);
     if (!step("TEMP_INSTALL", temperature_sensor_install(&cfg, &temp_sensor))) return;
     if (!step("TEMP_ENABLE", temperature_sensor_enable(temp_sensor))) return;
-    bool attempted = false, therm_warned = false, active = false;
-    TickType_t start = 0, staged_at = 0;
-    bool saw_staged = false;
+    bool started_session = false, active = false, locked = false;
+    bool saw_staged = false, reopen = false, cooling = false, therm_warned = false;
+    TickType_t staged_at = 0, closed_at = 0;
     unsigned heartbeat = 0;
     for (;;) {
         float t = 0.0f;
         bool valid = temperature_ok(&t);
         char ch = 0;
         if (read(STDIN_FILENO, &ch, 1) == 1) {
-            if ((ch == 'w' || ch == 'W') && !attempted) {
-                attempted = true;
-                baseline = t;
-                if (!valid || t >= MAX_DIE_C) {
+            if ((ch == 'w' || ch == 'W') && !active && !reopen && !locked && get_state() != REFRESHING) {
+                if (!started_session) {
+                    baseline = t;
+                    started_session = true;
+                }
+                if (!valid || !guard_ok(t)) {
+                    locked = true;
                     set_state(FAILED, "temperature_before_wifi");
                 } else if (!start_ap()) {
                     stop_network();
+                    locked = true;
                     set_state(FAILED, "wifi_start_failed");
                 } else {
                     active = true;
-                    start = xTaskGetTickCount();
+                    saw_staged = false;
+                    set_state(READY, "ready");
                 }
-            } else if ((ch == 'q' || ch == 'Q') && active) {
-                stop_network();
+            } else if ((ch == 'q' || ch == 'Q') && (active || reopen)) {
+                if (active && !stop_network()) locked = true;
                 active = false;
-                set_state(FAILED, "cancelled");
+                reopen = false;
+                cooling = false;
+                if (get_state() != REFRESHING) set_state(locked ? FAILED : READY, locked ? "wifi_stop_failed" : "wifi_cancelled");
             }
         }
         photo_state_t p = get_state();
         if (active) {
-            if (!valid || !guard_ok(t) || xTaskGetTickCount() - start >= pdMS_TO_TICKS(AP_LIMIT_MS)) {
-                ESP_LOGW(TAG, "Wi-Fi stopped: temperature guard or upload time limit.");
+            if (!valid || !guard_ok(t)) {
+                ESP_LOGW(TAG, "Wi-Fi stopped: temperature guard; restart only after checking hardware.");
                 stop_network();
                 active = false;
-                set_state(FAILED, "wifi_guard_or_timeout");
+                locked = true;
+                set_state(FAILED, "wifi_temperature_guard");
+            } else if (p != RECEIVING && p != STAGED &&
+                       xTaskGetTickCount() - activity_at() >= pdMS_TO_TICKS(AP_LIMIT_MS)) {
+                ESP_LOGI(TAG, "Wi-Fi idle limit reached. Press w to reopen.");
+                locked = !stop_network();
+                active = false;
+                set_state(locked ? FAILED : READY, locked ? "wifi_stop_failed" : "wifi_idle_timeout");
             } else if (p == STAGED) {
                 if (!saw_staged) {
                     saw_staged = true;
@@ -280,24 +327,64 @@ void app_main(void) {
                     bool rf_off = stop_network();
                     active = false;
                     vTaskDelay(pdMS_TO_TICKS(2000));
-                    if (!rf_off || !temperature_ok(&t) || !guard_ok(t)) {
+                    valid = temperature_ok(&t);
+                    if (!rf_off || !valid || !guard_ok(t)) {
+                        locked = true;
                         set_state(FAILED, "rf_off_or_temperature_check");
                     } else {
                         set_state(REFRESHING, "rf_off_refresh");
-                        if (xTaskCreate(refresh_task, "epd_refresh", 8192, NULL, 5, NULL) != pdPASS)
+                        therm_warned = false;
+                        cooling = false;
+                        reopen = true;
+                        if (xTaskCreate(refresh_task, "epd_refresh", 8192, NULL, 5, NULL) != pdPASS) {
+                            reopen = false;
+                            locked = true;
                             set_state(FAILED, "refresh_task_failed");
+                        }
                     }
                 }
             }
         }
         p = get_state();
-        if (p == REFRESHING && (!valid || !guard_ok(t)) && !therm_warned) {
-            ESP_LOGW(TAG, "Temperature guard during refresh: radio already off. Disconnect USB if any component becomes unusually hot.");
-            therm_warned = true;
+        if (p == REFRESHING && (!valid || !guard_ok(t))) {
+            locked = true;
+            reopen = false;
+            if (!therm_warned) {
+                ESP_LOGW(TAG, "Temperature guard during refresh; radio stays off. Unplug if any component is unusually hot.");
+                therm_warned = true;
+            }
         }
+        if (p == FAILED) {
+            locked = true;
+            reopen = false;
+        }
+        if (reopen && !locked && (p == DONE || p == WARNING)) {
+            if (!cooling) {
+                cooling = true;
+                closed_at = xTaskGetTickCount();
+                ESP_LOGI(TAG, "Refresh sequence finished; cooldown before AP restart.");
+            } else if (xTaskGetTickCount() - closed_at >= pdMS_TO_TICKS(REOPEN_COOLDOWN_MS)) {
+                reopen = false;
+                cooling = false;
+                if (!valid || !guard_ok(t)) {
+                    locked = true;
+                    ESP_LOGW(TAG, "Temperature guard: AP will not reopen.");
+                    set_state(FAILED, "temperature_before_reopen");
+                } else if (!start_ap()) {
+                    stop_network();
+                    locked = true;
+                    set_state(FAILED, "wifi_restart_failed");
+                } else {
+                    active = true;
+                    saw_staged = false;
+                    ESP_LOGI(TAG, "READY_FOR_NEXT_PHOTO (previous result: %s)", p == DONE ? "DONE" : "WARNING");
+                }
+            }
+        }
+        p = get_state();
         static const char *states[] = {"READY","RECEIVING","REFRESHING","DONE","WARNING","FAILED","UPLOAD_ERROR","STAGED"};
         ESP_LOGI(TAG, "DIAG heartbeat=%u phase=%s image=%s die_temp=%.1fC valid=%d heap=%lu",
-                 heartbeat++, !attempted ? "WAIT_W" : active ? "AP_ON" : "RF_OFF_OR_STOPPED",
+                 heartbeat++, active ? "AP_ON" : locked ? "STOPPED" : reopen ? "RF_OFF_REFRESH" : "WAIT_W",
                  states[p], (double)t, (int)valid, (unsigned long)esp_get_free_heap_size());
         vTaskDelay(pdMS_TO_TICKS(1000));
     }

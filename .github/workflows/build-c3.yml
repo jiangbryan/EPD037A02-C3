@@ -7,9 +7,6 @@ on:
       - 'CMakeLists.txt'
       - 'sdkconfig.defaults'
       - '.github/workflows/build-c3.yml'
-concurrency:
-  group: epd037a02-c3-${{ github.ref }}
-  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -18,17 +15,27 @@ jobs:
     container: espressif/idf:v5.4.3
     steps:
       - uses: actions/checkout@v4
-      - name: Build ESP32-C3 and merge factory image
+      - name: Build and verify stack configuration
         shell: bash
         run: |
           . /opt/esp/idf/export.sh
           idf.py set-target esp32c3
           idf.py build
+          grep -x 'CONFIG_ESP_SYSTEM_EVENT_TASK_STACK_SIZE=8192' sdkconfig
+          grep -x 'CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192' sdkconfig
           mkdir -p dist
-          idf.py merge-bin -f raw -o "$PWD/dist/EPD037A02_C3_v0.4-wifi-test.factory.bin"
-          test -s dist/EPD037A02_C3_v0.4-wifi-test.factory.bin
+          idf.py merge-bin -f raw -o "$PWD/dist/EPD037A02_C3_v0.4.1-wifi-test.factory.bin"
+          test -s dist/EPD037A02_C3_v0.4.1-wifi-test.factory.bin
       - uses: actions/upload-artifact@v4
         with:
-          name: EPD037A02_C3_v0.4-wifi-test
-          path: dist/EPD037A02_C3_v0.4-wifi-test.factory.bin
+          name: EPD037A02_C3_v0.4.1-wifi-test
+          path: dist/*.bin
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: EPD037A02_C3_v0.4.1-debug
+          path: |
+            build/*.elf
+            build/*.map
+            sdkconfig
           if-no-files-found: error

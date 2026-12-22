@@ -25,10 +25,10 @@ jobs:
           idf.py set-target esp32c3
           idf.py build
           mkdir -p dist
-          idf.py merge-bin -f raw -o "$PWD/dist/EPD037A02_C3_v0.3-fulltest.factory.bin"
-          test -s dist/EPD037A02_C3_v0.3-fulltest.factory.bin
+          idf.py merge-bin -f raw -o "$PWD/dist/EPD037A02_C3_v0.4-wifi-test.factory.bin"
+          test -s dist/EPD037A02_C3_v0.4-wifi-test.factory.bin
       - uses: actions/upload-artifact@v4
         with:
-          name: EPD037A02_C3_v0.3-fulltest
-          path: dist/EPD037A02_C3_v0.3-fulltest.factory.bin
+          name: EPD037A02_C3_v0.4-wifi-test
+          path: dist/EPD037A02_C3_v0.4-wifi-test.factory.bin
           if-no-files-found: error

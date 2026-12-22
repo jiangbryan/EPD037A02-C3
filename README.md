@@ -1,20 +1,11 @@
-# EPD037A02 / JD7601 ESP32-C3 bring-up
+# ESP32-C3 isolated Wi-Fi diagnosis (v0.4-wifi-test)
 
-v0.3 is a one-shot full hardware test, built with ESP-IDF v5.4.3. It prints a 15-second countdown, checks reset/BUSY, sends six color bars in one update, powers down and sleeps the panel, then continues printing results. A timeout halts subsequent steps. No automatic refresh retry. A successful command sequence does not prove the screen actually displayed an image.
+**Never connect the panel during this test.** This is an independent diagnostic branch; it does not build any panel-driver code, does not change panel GPIOs, and does not serve an image upload page. The original v0.3 and v0.4 photo firmware remain unchanged.
 
-| Panel | ESP32-C3 GPIO |
-|---|---|
-| BUSY | 5 |
-| CS | 7 |
-| DC | 10 |
-| RST | 3 |
-| SDA / MOSI | 6 |
-| CLK | 4 |
-| 3V3 | 3.3 V |
-| GND | GND |
+1. Disconnect all 8 panel wires with USB off. Check the new board's solder joints and power rails for shorts. Connect the bare board using its USB data port and confirm there is no abnormal heat.
+2. Flash the merged `EPD037A02_C3_v0.4-wifi-test.factory.bin` at 0x0, open USB serial at 115200 and observe WAIT_W and die temperature. The radio is OFF after any reboot.
+3. If the board is stable and not unusually hot, type lowercase **w** in miniterm. Only one Wi-Fi activation per reset. Each initialization stage is printed; connect a nearby phone to **EPD-WiFi-Test**, password **EPDphoto2026**. No internet or webpage is provided.
+4. Observe AP_ON, CLIENT_CONNECTED, CLIENT_IP_ASSIGNED, temperature and uptime. Type **q** to stop Wi-Fi at any time. Automatic stop after 300 seconds or on the die temperature guard. If USB disconnects unexpectedly, any external component becomes abnormally hot, or the board smells/behaves unusually, physically disconnect USB power immediately; do not rely on the software guard.
+5. The PHY TX power is capped at 10 dBm at build time, then 5 dBm after Wi-Fi start (API mapping). A die-temperature reading does NOT measure the regulator, switch, solder joints, or guarantee hardware safety. This test does not establish the cause of the prior board damage.
 
-Verify pin labels and supply before powering. Disconnect USB before changing wiring. If a BUSY timeout, reboot, heating, or no screen response occurs, disconnect power and inspect the log rather than repeating refreshes.
-
-The factory image `EPD037A02_C3_v0.3-fulltest.factory.bin` from GitHub Actions is flashed at 0x0 on an ESP32-C3, then monitored over native USB Serial/JTAG at 115200. Do not use the ESP32-S3 vendor binary.
-
-Driver adapted from OSPTEK 鱼鹰光电, original repository: https://gitee.com/osptek/display-epd-3.7inch-480x720 . Vendor sample code and materials are CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Changes: ESP32-C3 pin mapping, bounded BUSY waits, single refresh, and serial diagnostics. The board is still awaiting physical validation.
+The diagnosis logs reset reasons, startup steps, free heap and internal chip temperature. It does not automatically retry Wi-Fi after failures or resets. No wired panel, no HTTP server, no auto refresh.

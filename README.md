@@ -1,17 +1,20 @@
 # EPD037A02 / JD7601 ESP32-C3 photo frame
 
-## v0.4 — Wi-Fi photo upload
+## v0.5 — guarded Wi-Fi photo upload
 
-The v0.3 hardware test displayed all six color bars on the user's physical panel. v0.4 keeps the same 2 MHz SPI settings, pin mapping and vendor refresh sequence, and adds browser-side six-color conversion and repeatable photo upload. The new photo firmware still requires physical validation.
+The v0.3 hardware test displayed all six color bars on the user's physical panel. The v0.4.1 bare-board diagnostic verified AP association and DHCP at a runtime 5 dBm limit. v0.5 combines these paths without running Wi-Fi and panel refresh together. The integrated photo firmware requires hardware validation.
 
-1. Download the v0.4-photo artifact from the successful GitHub Actions run and extract the factory BIN.
-2. Flash the merged image at 0x0 on the **ESP32-C3 connected to the OSPTEK panel**:
-   `esptool --chip esp32c3 --port /dev/cu.usbmodem21101 --baud 460800 write-flash 0x0 ~/Downloads/EPD037A02_C3_v0.4-photo.factory.bin`
-3. Connect phone or Mac to Wi-Fi **EPD-Photo**, password **EPDphoto2026**. It is a local-only AP without internet.
-4. Open **http://192.168.4.1/**. Choose a JPG or PNG, select crop/contain and rotation, preview, then upload.
-5. Keep power on until refresh finishes. If the software warns that BUSY was not observed, inspect the actual screen; if there is a timeout, inspect wiring and reboot manually. No automatic refresh retries.
+1. Download the v0.5-photo artifact from the successful GitHub Actions run and extract the factory BIN.
+2. Flash the merged image at 0x0 on the ESP32-C3 connected to the OSPTEK panel:
+   `esptool --chip esp32c3 --port /dev/cu.usbmodem21101 --baud 460800 write-flash 0x0 ~/Downloads/EPD037A02_C3_v0.5-photo.factory.bin`
+3. Open the serial terminal at 115200. Wait for WAIT_W; press `w` once to start the AP (or `q` to cancel before the panel refresh).
+4. Connect phone or Mac to **EPD-Photo**, password **EPDphoto2026**. Open **http://192.168.4.1/**. Select a JPG or PNG; choose orientation and crop, preview, then upload.
+5. Upload acceptance means the 172800-byte packed image has been stored, not that the display has changed. Wi-Fi and HTTP stop automatically, then the firmware refreshes the screen and requests panel sleep. Wi-Fi disconnection is expected. Check the serial log and the actual screen; keep power on unless abnormal heating occurs.
+6. Restart and press `w` for another photo. No automatic retries or automatic Wi-Fi restart. AP timeout: 300 s.
 
-The page converts images to a 720×480 raw stream with 4-bit palette codes (black=0, white=1, yellow=2, red=3, blue=5, green=6). The browser does the processing, and only 172800 bytes are sent to the device, stored in a dedicated scratch flash partition. A validated upload triggers a single refresh followed by panel sleep. A new upload wakes the panel again. Orientation and approximate preview colors may need tuning against the real panel. Wi-Fi AP is kept active while the panel sleeps; there is no NAS integration yet.
+The browser converts the image into a 720×480 scan stream, with 4-bit palette codes (black=0, white=1, yellow=2, red=3, blue=5, green=6). Only 172800 bytes are sent, checked and stored in a dedicated scratch flash partition. Orientation and approximate preview colors may require physical tuning. NAS integration is not implemented.
+
+The firmware preserves the validated event-task and main-task stack settings and reduced Wi-Fi transmit power. It checks die temperature before Wi-Fi, while Wi-Fi is active, and before entering panel refresh. If sensor readings fail, the die reaches 65°C, rises 20°C from the start of the test, or AP times out, Wi-Fi is stopped and a new refresh is not started. During an already-running panel refresh it can only warn; this software does not detect all electrical faults or external component temperatures. Disconnect USB immediately if any component becomes unusually hot. The panel and RF have been tested separately, not yet together in the integrated firmware.
 
 The prior working firmware is preserved in commit 8cb7115c6027a6274899d9ca64a468d1710b2580 and [its build run](https://github.com/jiangbryan/EPD037A02-C3/actions/runs/50801979297).
 

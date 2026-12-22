@@ -21,7 +21,7 @@ button:disabled{opacity:.48;cursor:not-allowed}small{color:#67675d;display:block
 </style>
 </head>
 <body><main>
-<header><h1>鱼鹰六色相册</h1><p>720 × 480 · Wi-Fi 本地传图 · v0.4</p></header>
+<header><h1>鱼鹰六色相册</h1><p>720 × 480 · Wi-Fi 本地传图 · v0.5</p></header>
 <section class="card">
 <label for="file">选择照片</label>
 <input type="file" id="file" accept="image/*">
@@ -52,7 +52,7 @@ const $=id=>document.getElementById(id);
 const canvas=$("preview"), ctx=canvas.getContext("2d",{willReadFrequently:true});
 const file=$("file"), fileInfo=$("fileInfo"), send=$("send"), statusEl=$("status");
 let photo=null, packed=null, deviceState="offline", sending=false, processing=false, fileGeneration=0;
-let notice="", renderTimer=0;
+let notice="", renderTimer=0, uploadAccepted=false;
 ctx.fillStyle="#eeeadb";ctx.fillRect(0,0,W,H);
 function clamp(x){return Math.max(0,Math.min(255,x));}
 function nearest(r,g,b){
@@ -91,8 +91,8 @@ function quantize(data,w,h,useDither){
   return raw;
 }
 function updateButton(){
-  const allowed=["ready","done","warning","upload_error"].includes(deviceState);
-  send.disabled=!packed||processing||sending||!allowed;
+  const allowed=["ready","upload_error"].includes(deviceState);
+  send.disabled=uploadAccepted||!packed||processing||sending||!allowed;
 }
 function setStatus(message,kind=""){
   statusEl.textContent=message;statusEl.dataset.kind=kind;
@@ -147,22 +147,26 @@ file.addEventListener("change",()=>{
 const messages={
   ready:"相框已连接，选择照片后即可上传。",
   receiving:"正在接收照片…",
-  refreshing:"照片已接收，正在刷屏。请保持供电。",
-  done:"刷新完成，屏幕已休眠。可继续选择下一张照片。",
+  staged:"照片已接收。Wi-Fi 即将自动断开，随后开始刷屏。请保持供电并观察屏幕。下次传图需要重启并按 w。",
+  refreshing:"正在刷屏。请保持供电。",
+  done:"刷新完成，屏幕已休眠。下次传图需重启并按 w。",
   warning:"指令已发送，但未检测到 BUSY 刷新脉冲。请检查实物是否已经换图。",
   failed:"驱动异常，已停止。请检查接线和电源，然后按 RST 重启 ESP32。",
   upload_error:"照片接收失败，可重新上传。"
 };
 async function poll(){
+  if(uploadAccepted)return;
   if(!sending){
     try{
       const r=await fetch("/status",{cache:"no-store"});
       if(!r.ok)throw Error("status");
       const data=await r.json();
+      if(uploadAccepted)return;
       deviceState=data.state;
+      if(deviceState==="staged")uploadAccepted=true;
       const extra=deviceState==="failed"?" ("+data.detail+")":"";
       setStatus((notice?notice+" · ":"")+(messages[deviceState]||"未知状态")+extra,deviceState);
-    }catch(e){deviceState="offline";setStatus("未连接相框，请确认 Wi-Fi 已连接 EPD-Photo。","failed");}
+    }catch(e){if(uploadAccepted)return;deviceState="offline";setStatus("未连接相框，请确认 Wi-Fi 已连接 EPD-Photo。","failed");}
     updateButton();
   }
   setTimeout(poll,1500);
@@ -173,7 +177,8 @@ send.addEventListener("click",async()=>{
   try{
     const r=await fetch("/upload",{method:"POST",headers:{"Content-Type":"application/octet-stream"},body});
     if(!r.ok)throw Error("HTTP "+r.status);
-    deviceState="refreshing";setStatus(messages.refreshing);
+    await r.text();
+    uploadAccepted=true;deviceState="staged";setStatus(messages.staged,"staged");
   }catch(e){
     notice="上传未确认，请查看相框状态";
     deviceState="offline";
